@@ -1,11 +1,5 @@
 import {z} from "zod";
-
-import {
-    tool,
-} from "@langchain/core/tools";
-import type {
-    StructuredToolInterface,
-} from "@langchain/core/tools";
+import {tool, type ToolSet} from "ai";
 import {
     Client,
 } from "@modelcontextprotocol/sdk/client/index.js";
@@ -233,32 +227,40 @@ export function jsonSchemaToZod(
 }
 
 /**
- * Interface for bridging MCP tools to LangChain tools.
+ * Bridged MCP tool entry ready to be merged into a Vercel AI SDK ToolSet.
+ */
+export interface BridgedMCPTool {
+    name: string;
+    definition: ToolSet[string];
+}
+
+/**
+ * Interface for bridging MCP tools to Vercel AI SDK tools.
  */
 export interface IMCPToolBridger {
     bridge(
         serverName: string,
         clientGetter: () => Client | undefined,
         mcpTool: McpTool
-    ): StructuredToolInterface;
+    ): BridgedMCPTool;
 }
 
 /**
- * Bridges MCP tools into LangChain tools.
+ * Bridges MCP tools into Vercel AI SDK tools.
  */
 export class MCPToolBridger implements IMCPToolBridger {
     /**
-     * Bridges an MCP tool into a LangChain tool.
+     * Bridges an MCP tool into a Vercel AI SDK tool entry.
      * @param {string} serverName The name of the MCP server.
      * @param {function} clientGetter The dynamic MCP client getter.
      * @param {McpTool} mcpTool The raw MCP tool object.
-     * @return {StructuredToolInterface} The bridged LangChain tool.
+     * @return {BridgedMCPTool} The bridged tool entry.
      */
     bridge(
         serverName: string,
         clientGetter: () => Client | undefined,
         mcpTool: McpTool,
-    ): StructuredToolInterface {
+    ): BridgedMCPTool {
         // Sanitize names to match target schema format ^[a-zA-Z0-9_-]{1,64}$
         const sanitizedServerName = serverName.replace(/[^a-zA-Z0-9_-]/g, "_");
         const sanitizedToolName = mcpTool.name.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -282,74 +284,77 @@ export class MCPToolBridger implements IMCPToolBridger {
             content?: McpCallResultContent[];
         }
 
-        const callFn = async (args: Record<string, unknown>) => {
-            try {
-                const client = clientGetter();
-                if (!client) {
-                    throw new Error(
-                        `MCP client for server "${serverName}" ` +
-                        "is not connected",
-                    );
-                }
-                const result = await client.callTool({
-                    name: mcpTool.name,
-                    arguments: args,
-                });
-
-                const callResult = result as unknown as McpCallResult;
-
-                if (callResult.isError) {
-                    const errorMsg = (callResult.content || [])
-                        .filter((c: McpCallResultContent) => c.type === "text")
-                        .map((c: McpCallResultContent) => c.text)
-                        .join(" ");
-                    throw new Error(`MCP tool error: ${errorMsg}`);
-                }
-
-                if (
-                    Array.isArray(callResult.content) &&
-                    callResult.content.length === 1 &&
-                    callResult.content[0] &&
-                    callResult.content[0].type === "text"
-                ) {
-                    return callResult.content[0].text;
-                }
-
-                const formattedResult: Record<string, string> = {};
-                if (Array.isArray(callResult.content)) {
-                    callResult.content.forEach(
-                        (content: McpCallResultContent, index: number) => {
-                            if (
-                                content.type === "text" &&
-                                content.text !== undefined
-                            ) {
-                                formattedResult[`text_${index}`] = content.text;
-                            } else if (
-                                content.type === "image" &&
-                                content.data !== undefined
-                            ) {
-                                formattedResult[`image_${index}`] =
-                                    content.data;
-                            }
-                        },
-                    );
-                }
-                return JSON.stringify(formattedResult);
-            } catch (err: unknown) {
-                const message = err instanceof Error ?
-                    err.message :
-                    String(err);
-                throw new Error(
-                    `Failed to call MCP tool ${mcpTool.name}: ${message}`,
-                );
-            }
-        };
-
-        return tool(callFn, {
-            name,
+        const definition = tool({
             description,
-            schema: zodSchema,
+            inputSchema: zodSchema,
+            execute: async (args: Record<string, unknown>) => {
+                try {
+                    const client = clientGetter();
+                    if (!client) {
+                        throw new Error(
+                            `MCP client for server "${serverName}" ` +
+                            "is not connected",
+                        );
+                    }
+                    const result = await client.callTool({
+                        name: mcpTool.name,
+                        arguments: args,
+                    });
+
+                    const callResult = result as unknown as McpCallResult;
+
+                    if (callResult.isError) {
+                        const errorMsg = (callResult.content || [])
+                            .filter(
+                                (c: McpCallResultContent) => c.type === "text",
+                            )
+                            .map((c: McpCallResultContent) => c.text)
+                            .join(" ");
+                        throw new Error(`MCP tool error: ${errorMsg}`);
+                    }
+
+                    if (
+                        Array.isArray(callResult.content) &&
+                        callResult.content.length === 1 &&
+                        callResult.content[0] &&
+                        callResult.content[0].type === "text"
+                    ) {
+                        return callResult.content[0].text ?? "";
+                    }
+
+                    const formattedResult: Record<string, string> = {};
+                    if (Array.isArray(callResult.content)) {
+                        callResult.content.forEach(
+                            (content: McpCallResultContent, index: number) => {
+                                if (
+                                    content.type === "text" &&
+                                    content.text !== undefined
+                                ) {
+                                    formattedResult[`text_${index}`] =
+                                        content.text;
+                                } else if (
+                                    content.type === "image" &&
+                                    content.data !== undefined
+                                ) {
+                                    formattedResult[`image_${index}`] =
+                                        content.data;
+                                }
+                            },
+                        );
+                    }
+                    return JSON.stringify(formattedResult);
+                } catch (err: unknown) {
+                    const message = err instanceof Error ?
+                        err.message :
+                        String(err);
+                    throw new Error(
+                        `Failed to call MCP tool ${mcpTool.name}: ${message}`,
+                    );
+                }
+            },
         });
+
+        return {name, definition};
     }
 }
 
@@ -358,7 +363,7 @@ export class MCPToolBridger implements IMCPToolBridger {
  */
 export class MCPManager {
     private sessions = new Map<string, Client>();
-    private cachedTools = new Map<string, StructuredToolInterface[]>();
+    private cachedTools = new Map<string, BridgedMCPTool[]>();
     private serverConfigs = new Map<string, MCPServerConfig>();
     private reconnectStates = new Map<
         string,
@@ -624,13 +629,15 @@ export class MCPManager {
     }
 
     /**
-     * Get all currently bridged MCP tools.
-     * @return {StructuredToolInterface[]} The bridged tools.
+     * Get all currently bridged MCP tools as a Vercel AI SDK ToolSet.
+     * @return {ToolSet} The bridged tools keyed by tool name.
      */
-    getTools(): StructuredToolInterface[] {
-        const allTools: StructuredToolInterface[] = [];
+    getTools(): ToolSet {
+        const allTools: ToolSet = {};
         for (const tools of this.cachedTools.values()) {
-            allTools.push(...tools);
+            for (const entry of tools) {
+                allTools[entry.name] = entry.definition;
+            }
         }
         return allTools;
     }

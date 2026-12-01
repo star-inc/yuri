@@ -21,8 +21,7 @@ import {
     getMcpConfigs,
 } from "./src/agents/tools/config.ts";
 import {
-    baseTools,
-    baseToolMap,
+    registerTools,
 } from "./src/agents/tools/index.ts";
 
 /**
@@ -46,14 +45,12 @@ if (mcpConfigs.length > 0) {
     try {
         await useMCPManager().startAll(mcpConfigs);
         const mcpTools = useMCPManager().getTools();
-        console.info(`[MCP Tools] Found ${mcpTools.length} tools.`);
-        if (mcpTools.length > 0) {
-            baseTools.push(...mcpTools);
-            for (const t of mcpTools) {
-                baseToolMap[t.name] = t;
-            }
+        const toolCount = Object.keys(mcpTools).length;
+        console.info(`[MCP Tools] Found ${toolCount} tools.`);
+        if (toolCount > 0) {
+            registerTools(mcpTools);
             console.info(
-                `[MCP Tools] Added ${mcpTools.length} tools ` +
+                `[MCP Tools] Added ${toolCount} tools ` +
                 "to agent base tools.",
             );
         }

@@ -1,12 +1,9 @@
-// openai is a client for the OpenAI API
+// openai is a client for the OpenAI-compatible AI provider
 
-import {
-    AIMessage,
-    HumanMessage,
-    type BaseMessage,
-} from "@langchain/core/messages";
+import type {ModelMessage} from "ai";
 
-import {createYuriAgent, type AgentState} from "../agents/yuri.ts";
+import {ConversationStore} from "../agents/helpers.ts";
+import {createYuriAgent} from "../agents/yuri.ts";
 
 const {
     OPENAI_BASE_URL: baseUrl,
@@ -23,9 +20,6 @@ if (!apiKey || !chatModel || !systemPrompt) {
     );
 }
 
-// TS narrows the env vars above,
-// but across functions the types are still string | undefined.
-// Use explicitly-typed constants to satisfy the agent's required string types.
 const resolvedApiKey: string = apiKey;
 const resolvedChatModel: string = chatModel;
 const resolvedSystemPrompt: string = systemPrompt;
@@ -38,72 +32,44 @@ const temperature = parsedTemperature !== undefined &&
     parsedTemperature :
     undefined;
 
-const MAX_HISTORY_MESSAGES = 40;
-const chatHistoryMapper = new Map<string, BaseMessage[]>();
+const AGENT_TIMEOUT_MS = Number(process.env.AGENT_TIMEOUT_MS) || 60_000;
+const EMPTY_RESPONSE_FALLBACK =
+    "I'm speechless at the moment, please try again later.";
+
+const conversationStore = new ConversationStore({
+    maxChannels: Number(process.env.AGENT_MAX_CHANNELS) || 500,
+    ttlMs: Number(process.env.AGENT_CONVERSATION_TTL_MS) || 2 * 60 * 60 * 1000,
+    maxTurnsPerEpoch: 30,
+});
 
 /**
- * Trim message history to avoid unbounded growth.
- * @param {BaseMessage[]} messages The message history.
- * @return {BaseMessage[]} The trimmed history.
+ * Reset the in-memory conversation history for a channel.
+ * @param {string} chatId Channel or session identifier.
  */
-function trimMessages(messages: BaseMessage[]): BaseMessage[] {
-    if (messages.length <= MAX_HISTORY_MESSAGES) {
-        return messages;
-    }
-
-    return messages.slice(messages.length - MAX_HISTORY_MESSAGES);
+export function resetConversation(chatId: string): void {
+    conversationStore.reset(chatId);
 }
 
 /**
- * Extract a textual response from a LangChain message.
- * @param {BaseMessage} message The message to stringify.
- * @return {string} The textual content.
+ * Read the current in-memory message history for a channel.
+ * @param {string} chatId Channel or session identifier.
+ * @return {ModelMessage[]} Stored message array.
  */
-function extractMessageText(message: BaseMessage): string {
-    if (typeof message.content === "string") {
-        return message.content;
-    }
-
-    if (Array.isArray(message.content)) {
-        return message.content
-            .map((block) => {
-                if (typeof block === "string") {
-                    return block;
-                }
-
-                if (
-                    typeof block === "object" &&
-                    block !== null &&
-                    "text" in block
-                ) {
-                    const maybeText = block as {text?: string};
-                    return maybeText.text ?? "";
-                }
-
-                return "";
-            })
-            .filter((text) => Boolean(text && text.trim().length))
-            .join("\n")
-            .trim();
-    }
-
-    return String(message.content ?? "");
+export function getConversationHistory(chatId: string): ModelMessage[] {
+    return conversationStore.getHistory(chatId);
 }
 
 /**
- * Chat with the AI via the LangGraph ReAct agent.
- * @param {string} chatId The chat ID to chat with the AI
- * @param {string} prompt The prompt to chat with the AI
- * @return {Promise<string>} The response from the AI
+ * Chat with the AI via the Vercel AI SDK ToolLoopAgent.
+ * @param {string} chatId The chat ID to maintain conversation context.
+ * @param {string} prompt The prompt to send to the AI.
+ * @return {Promise<string>} The response text from the AI.
  */
 export async function chatWithAI(
     chatId: string,
     prompt: string,
 ): Promise<string> {
-    if (!chatHistoryMapper.has(chatId)) {
-        chatHistoryMapper.set(chatId, []);
-    }
-
+    const history = conversationStore.prepareTurn(chatId);
     const agent = createYuriAgent({
         model: resolvedChatModel,
         apiKey: resolvedApiKey,
@@ -112,25 +78,68 @@ export async function chatWithAI(
         systemPrompt: resolvedSystemPrompt,
     });
 
-    const chatHistory = chatHistoryMapper.get(chatId)!;
-    const userMessage = new HumanMessage(prompt);
-    const result = await agent.invoke({
-        messages: [...chatHistory, userMessage],
-    }) as AgentState;
+    const userMessage: ModelMessage = {role: "user", content: prompt};
+    const streamResult = await agent.stream({
+        messages: [...history, userMessage],
+        abortSignal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
+    });
 
-    const updatedMessages = result.messages ?? [];
-    const trimmedHistory = trimMessages(updatedMessages);
-    chatHistoryMapper.set(chatId, trimmedHistory);
+    const [rawText, response] = await Promise.all([
+        streamResult.text,
+        streamResult.response,
+    ]);
 
-    const replyMessage = [...updatedMessages]
-        .reverse()
-        .find((message) => message instanceof AIMessage);
-    const replyText = replyMessage ?
-        extractMessageText(replyMessage).trim() :
-        "";
+    conversationStore.commitMessages(chatId, [
+        ...history,
+        userMessage,
+        ...response.messages,
+    ]);
 
-    const reply = replyText ||
-        "I'm speechless at the moment, please try again later.";
+    const replyText = rawText.trim();
+    return replyText || EMPTY_RESPONSE_FALLBACK;
+}
 
-    return reply;
+/**
+ * Stream incremental AI response deltas while maintaining conversation memory.
+ * @param {string} chatId The chat ID to maintain conversation context.
+ * @param {string} prompt The prompt to send to the AI.
+ * @yields {string} Incremental text delta strings.
+ * @return {Promise<string>} The final trimmed response text.
+ */
+export async function* chatWithAIStream(
+    chatId: string,
+    prompt: string,
+): AsyncGenerator<string, string, void> {
+    const history = conversationStore.prepareTurn(chatId);
+    const agent = createYuriAgent({
+        model: resolvedChatModel,
+        apiKey: resolvedApiKey,
+        baseURL: baseUrl,
+        temperature,
+        systemPrompt: resolvedSystemPrompt,
+    });
+
+    const userMessage: ModelMessage = {role: "user", content: prompt};
+    const streamResult = await agent.stream({
+        messages: [...history, userMessage],
+        abortSignal: AbortSignal.timeout(AGENT_TIMEOUT_MS),
+    });
+
+    let accumulated = "";
+    for await (const delta of streamResult.textStream) {
+        if (delta) {
+            accumulated += delta;
+            yield delta;
+        }
+    }
+
+    const response = await streamResult.response;
+    conversationStore.commitMessages(chatId, [
+        ...history,
+        userMessage,
+        ...response.messages,
+    ]);
+
+    const finalText = accumulated.trim();
+    return finalText || EMPTY_RESPONSE_FALLBACK;
 }
