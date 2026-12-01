@@ -1,8 +1,5 @@
 import {z} from "zod";
-
-import {
-    tool,
-} from "@langchain/core/tools";
+import {tool} from "ai";
 
 const LOCAL_TIME_ZONE = new Intl.DateTimeFormat().resolvedOptions().timeZone;
 const DEFAULT_LOCALE = "zh-TW";
@@ -38,8 +35,21 @@ function resolveTimeZone(maybeZone?: string): string {
     }
 }
 
-export const currentTimeTool = tool(
-    async ({
+export const currentTimeTool = tool({
+    description:
+        "Retrieves the current date and time. Use before referencing " +
+        "schedules, deadlines, or timestamps.",
+    inputSchema: z.object({
+        locale: z
+            .string()
+            .optional()
+            .describe("BCP-47 locale tag, e.g. zh-TW or en-US."),
+        timeZone: z
+            .string()
+            .optional()
+            .describe("IANA timezone, e.g. Asia/Taipei."),
+    }),
+    execute: async ({
         locale = DEFAULT_LOCALE,
         timeZone,
     }) => {
@@ -60,22 +70,6 @@ export const currentTimeTool = tool(
             timeZone: resolvedZone,
         });
     },
-    {
-        name: "current_time",
-        description:
-            "Retrieves the current date and time. Use before referencing " +
-            "schedules, deadlines, or timestamps.",
-        schema: z.object({
-            locale: z
-                .string()
-                .optional()
-                .describe("BCP-47 locale tag, e.g. zh-TW or en-US."),
-            timeZone: z
-                .string()
-                .optional()
-                .describe("IANA timezone, e.g. Asia/Taipei."),
-        }),
-    },
-);
+});
 
 export default currentTimeTool;

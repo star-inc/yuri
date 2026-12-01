@@ -1,28 +1,18 @@
-import {
-    type StructuredToolInterface,
-} from "@langchain/core/tools";
+import type {ToolSet} from "ai";
 
-import {
-    currentTimeTool,
-} from "./time.ts";
-import {
-    isEnabled as isTavilyEnabled,
-    tavilySearchTool,
-} from "./tavily.ts";
+import {currentTimeTool} from "./time.ts";
 
-export const baseTools: StructuredToolInterface[] = [
-    currentTimeTool,
-];
-if (isTavilyEnabled) {
-    baseTools.push(tavilySearchTool);
+export const baseToolSet: ToolSet = {
+    current_time: currentTimeTool,
+};
+
+/**
+ * Merge additional tools (such as bridged MCP tools) into the base ToolSet.
+ * @param {ToolSet} extraTools Additional tools to register.
+ */
+export function registerTools(extraTools: ToolSet): void {
+    Object.assign(baseToolSet, extraTools);
 }
 
-export const baseToolMap: Record<
-    string, StructuredToolInterface
-> = Object.fromEntries(
-    baseTools.map((toolImpl) => [toolImpl.name, toolImpl]),
-);
-
-// Backward compatibility aliases
-export const tools = baseTools;
-export const toolMap = baseToolMap;
+// Backward compatibility alias
+export const toolMap = baseToolSet;
